@@ -7,6 +7,8 @@ orbits of inverse-trace rows (the row for a slope a has entry Tr(a * x^-1) in co
 and 33 shorter translation orbits, 134 rows, for 934 rows in all. `programs/recipe.json` lists the
 retained slopes and the orbit representatives.
 
+Built from: nothing; a direct construction over GF(32), with no table array as an ingredient or start.
+
 Program: `programs/rebuild_inverse_trace.py` rebuilds the array from `programs/recipe.json`
 (`python rebuild_inverse_trace.py rebuilt.txt`), and `programs/verify_independent.py` is a
 separate coverage checker (`python verify_independent.py CA_934_7_32_2.txt`). The rebuilt array
