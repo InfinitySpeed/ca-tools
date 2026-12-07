@@ -1347,7 +1347,10 @@ p prime, v divides p - 1, g a primitive root mod p, cls(x) the exponent of x to 
 c = r; p x p. `shifted`: for each s in 0..v-1 the plain rows with s added mod v, and a last column s;
 vp x (p + 1). The array is the first k columns. `constant_rows` (default none, since 2026-11-28) lists distinct symbols;
 a constant row of each is added after the others, as in Colbourn's arrays with v - 1 or v constant rows
-(N = p + v - 1, or vp + v).
+(N = p + v - 1, or vp + v). `shifts` (with `plain` only, since 2026-12-06) lists distinct symbols s; for
+each s in the list, in that order, the plain rows with s added mod v; |shifts| p x p (default [0], the plain
+array). These are the cyclotomy shift arrays of U. Groemping (R package CAs, `cycshiftCA`; the principle by
+C. J. Colbourn, personal communication), for example CA(24172; 4, 6043, 6) with shifts [1, 2, 3, 4].
 
 ### The checks
 
@@ -1360,7 +1363,8 @@ alphabet as for every kind.
 Let H be the powers of h = g^v (the subgroup of index v). For a in H and b in GF(p), the map x -> ax + b on
 the columns of GF(p) (the last column fixed), with the same map on the row index r (s fixed), maps the array
 onto itself: c - r becomes a(c - r), and cls(a y) = cls(y) by `cyclo_symmetry`; c = r is kept; the last
-column depends on s only; a constant row is mapped onto itself. A column t-set and its image are covered
+column depends on s only; a constant row is mapped onto itself. With `shifts` each shifted copy is mapped onto
+itself the same way, since adding s commutes with the map. A column t-set and its image are covered
 together, since the map permutes rows.
 Every t-set S (t >= 3) has two distinct field columns s1, s2. With a in H chosen so that a(s2 - s1) is one
 of R = {1, g, ..., g^(v-1)} (possible since s2 - s1 = g^e, and a = g^(vj) gives g^(e + vj), whose exponent
@@ -1379,7 +1383,10 @@ certificate's verdict equals ca_verify on the full array (both kinds of outcome 
 array hashes as an independent build; a non-primitive g, v not dividing p - 1, p not prime and k too large
 are rejected. With constant rows (v = 2, 3, primes up to 80, plain with v - 1 or v constant rows and
 shifted with v), the verdict equals ca_verify on the whole array, including arrays that cover only because
-of the constant rows.
+of the constant rows. With shifts (primes 13 to 79, v = 3, 4, 6, t = 3
+and 4, subsets of each size) the verdict equals ca_verify on the full array, the three 3-level cyclotomy shift
+arrays of table/arrays (CA(868; 4, 433, 3), CA(974; 4, 487, 3), CA(1046; 4, 523, 3)) are rebuilt row for row
+with the smallest primitive root, and shifts with form `shifted` is rejected.
 
 ## weightclass-1: binary weight-class arrays, checked exactly by their symmetry (since 2026-11-28)
 
