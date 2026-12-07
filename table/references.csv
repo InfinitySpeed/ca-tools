@@ -96,5 +96,3 @@ orbitfree-s2026,smolen-2026-11-t3-orbit-free|orbfree3,"C. Smolen, Binary coverin
 fixedcore-l2026,submissions/ca22-3-33-2|fixed-core binary column extension,"P. Lian, Fixed-core binary column extension with one added row, ca-tools submission ca22-3-33-2 (2026)",
 search-l2026,alexanderlvdi/covering-array-search|ca_focus,"A. LaVerdi, covering-array-search, GitHub repository github.com/alexanderlvdi/covering-array-search (2026)",
 bt-y2007,ISCAS-LCS-07-04|\byan 2007\b,"J. Yan, A backtracking search tool for constructing combinatorial test suites, Technical Report ISCAS-LCS-07-04, Institute of Software, Chinese Academy of Sciences, Beijing (2007)",report:ISCAS-LCS-07-04
-invtrace-t2026,submissions/tao-2026-12-ca934|inverse.trace rows,"Y. Tao, Translation orbits of inverse-trace rows over GF(32), ca-tools submission tao-2026-12-ca934-7-32-2 (2026)",
-semilinear-t2026,submissions/tao-2026-12-ca4526|affine semilinear (group|action),"Y. Tao, Row orbits of the affine semilinear group of GF(32), ca-tools submission tao-2026-12-ca4526-9-32-2 (2026)",
