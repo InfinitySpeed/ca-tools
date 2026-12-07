@@ -105,6 +105,11 @@ jobs:
           cc -O2 -o tools/constant_rows tools/constant_rows.c
           stamp=$(git rev-parse --short HEAD)
           start=$(date +%s)
+          # results of certificate-check.yml: the sharded exact checks of arrays too slow for the budget per
+          # array (since 2026-12-07), passed with --exact-result; a submission waits until its result is saved
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/certificate-check.yml/runs?branch=main&per_page=50" \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")
+                  | select(.head_repository.full_name == "'"$GITHUB_REPOSITORY"'") | "\(.id) \(.head_sha) \(.status)"' > cl_runs.txt || : > cl_runs.txt
           for slug in $slugs; do
             # the pull request that added this submission (not the one that started the run)
             added=$(git log --diff-filter=A --format=%H -n 1 -- "submissions/$slug/claims.csv")
@@ -118,11 +123,40 @@ jobs:
               echo "$slug" >> deferred.txt
               continue
             fi
-            if python3 tools/check_submission.py "submissions/$slug" \
+            found=""; busy=""
+            last=$(git log -1 --format=%H -- "submissions/$slug" ":(exclude)submissions/$slug/NOT_APPLIED.md")
+            while read -r run sha st; do
+              case "$run" in ''|*[!0-9]*) continue ;; esac
+              git merge-base --is-ancestor "$last" "$sha" 2>/dev/null || continue
+              if [ "$st" != completed ]; then busy=1; break; fi
+              d="clres/$run"
+              if [ ! -d "$d" ]; then
+                mkdir -p "$d"
+                gh run download "$run" --repo "$GITHUB_REPOSITORY" -n cert-results -D "$d" < /dev/null 2>/dev/null || true
+              fi
+              if [ -f "$d/$slug/result.json" ]; then found="$d/$slug"; break; fi
+            done < cl_runs.txt
+            exact=""
+            [ -n "$found" ] && exact="--exact-result $found"
+            rc=0
+            python3 tools/check_submission.py "submissions/$slug" \
                  --table-dir table --ca-verify ./ca_verify --threads "$THREADS" \
                  --budget-minutes "$BUDGET_MINUTES" --total-budget-minutes "$left" \
                  --screen-threshold "$SCREEN_THRESHOLD" --pr "${pr:-main}" --stamp-version "$stamp" \
-                 --out "out/$slug" --apply > /dev/null; then
+                 --out "out/$slug" $exact --apply > /dev/null || rc=$?
+            if [ "$rc" = 4 ]; then
+              # an array too slow for the budget per array waits for its sharded exact check: not a failure;
+              # certificate-check.yml starts this workflow again when the result is saved
+              { echo "## submission $slug: waiting"
+                if [ -n "$busy" ]; then echo "A certificate-check run on a commit that holds this submission's files is still running; its result is used when it finishes."
+                else echo "Some arrays are checked exactly in shards by certificate-check.yml; no result of it is saved, so it is started for this submission now."; fi; } >> "$GITHUB_STEP_SUMMARY"
+              # no run holds a result for it (merged before 2026-12-07, or its run failed): start one; while
+              # that run is queued or running the next table run finds it busy and does not start another
+              [ -z "$busy" ] && { gh workflow run certificate-check.yml --repo "$GITHUB_REPOSITORY" --ref main -f slug="$slug" \
+                || echo "::warning::could not start certificate-check.yml for $slug; start it by hand"; }
+              continue
+            fi
+            if [ "$rc" = 0 ]; then
               echo "$slug" >> applied.txt
               msg="Merged and added to the table: \`$slug\` (checked again on main at $stamp)."
             elif grep -q "total time budget exhausted" "out/$slug/report.md" 2>/dev/null; then
@@ -141,7 +175,7 @@ jobs:
               gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file c.md || true
             fi
           done
-          rm -f ca_verify tools/constant_rows c.md
+          rm -rf ca_verify tools/constant_rows c.md clres cl_runs.txt
       - name: Add the arrays of merged external submissions (deposits) not yet in the table
         # submissions/<slug>/external.csv names arrays kept in a public deposit (submissions/README.md,
         # "Arrays above 50 MiB"). The pull request check only says that they will be checked. Here, on

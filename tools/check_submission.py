@@ -16,8 +16,16 @@ canonical array files (arrays/) into the output directory. With
 into table/arrays; without --apply nothing under the table directory
 is touched.
 
+A claim whose full check does not fit the table workflow's budget per array
+(external_array.deferred, since 2026-12-07) is screened on a pull request, and
+if the screen runs out of time it is marked deferred, not failed. With --apply
+it is not screened: it is entered only with the sharded exact check of
+certificate-check.yml (tools/check_upgrades.py, kind "claims"), given with
+--exact-result; without that result the submission waits.
+
 Standard library only. Exit status: 0 every claim passed, 1 otherwise,
-2 usage or setup error.
+2 usage or setup error, 4 with --apply when every claim passed but a claim
+still waits for its sharded exact check (nothing is entered).
 
 Usage:
   check_submission.py SUBMISSION_DIR [options]
@@ -480,6 +488,36 @@ def canon_serialize(rows):
 
 def sha256_text(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def sharded_after_merge(N, t, v, k, threads, budget):
+    """True when the full check of this claim does not fit the budget per array: on main it is checked
+    exactly in shards by certificate-check.yml (tools/check_upgrades.py, a plan of kind "claims"), the
+    same rule as for an array in a deposit (tools/external_array.py, deferred; since 2026-12-07)."""
+    import external_array as ea
+    return ea.deferred(N, t, v, k, threads, budget)
+
+
+def load_sharded(rdir, slug):
+    """The sharded exact checks of this submission's slow claims, decided again from the shard outputs kept
+    with the result, with the tools of this commit: {array sha256: (outcome, how)}, for the claims the plan
+    checked exactly. A claim planned but over the budget of the shards is absent (it is screened)."""
+    import check_upgrades as cu
+    res = json.load(open(os.path.join(rdir, "result.json"), encoding="utf-8"))
+    if res.get("slug") != slug or res.get("kind") != "claims":
+        raise SystemExit("%s is not the sharded result of %s" % (rdir, slug))
+    plan = {p["index"]: p for p in res["plan"]["entries"]}
+    out = {}
+    for x in res.get("entries", []):
+        p = plan[x["index"]]
+        if not p["exact"]:
+            continue
+        outcome, how = cu.decide(p, [t for _, t in cu.read_tasks(os.path.join(rdir, "tasks"), p["index"])])
+        if outcome != x["outcome"]:
+            raise SystemExit("the shard outputs of %s say %s, the result says %s" % (p["sha256"][:12], outcome,
+                                                                                   x["outcome"]))
+        out[p["sha256"]] = (outcome, cu.deposit_text(how))
+    return out
 
 
 def canonical_of_file(path, v):
@@ -1094,8 +1132,29 @@ def check_claim(cl, ctx, deadline):
                 f.write(text)
             budget = ctx["budget"]
             wild = any(None in row for row in rows)
+            slow = sharded_after_merge(N, t, v, k, ctx["threads"], budget)
             mode, why = full_or_screen(N, t, v, k, ctx["threads"], budget, ctx["window"],
                                        ctx["threshold"], wild)
+            if slow and ctx.get("apply"):
+                # on main a claim too slow for the budget is decided by its sharded exact check
+                # (certificate-check.yml), as for a deposit; a claim the shards could not take is screened
+                ex = ctx.get("exact")
+                if ex is None:
+                    cl["status"] = "waiting"
+                    cl["notes_out"].append("checked exactly in shards by certificate-check.yml; no result of it "
+                                           "yet, so the submission waits (nothing is added, nothing rejected)")
+                    mode = "none"
+                elif sha in ex:
+                    outcome, how = ex[sha]
+                    if outcome == "failed":
+                        raise ClaimError(how)
+                    if outcome != "verified":
+                        raise ClaimError("the sharded exact check did not complete (%s); start "
+                                         "certificate-check.yml for this submission again" % how)
+                    cl["status"] = "verified"
+                    cl["sharded"] = how
+                    cl["notes_out"].append("sharded exact check on main: " + how)
+                    mode = "none"
             cl["predicted_seconds"] = predict_verify_seconds(N, t, v, k, ctx["threads"], wild)
             if mode == "screen":
                 cl["notes_out"].append(why)
@@ -1135,6 +1194,13 @@ def check_claim(cl, ctx, deadline):
                 for wi, cols in enumerate(wins, 1):
                     left = stop_at - time.monotonic()
                     if left <= 0:
+                        if slow and not ctx.get("apply"):
+                            cl["status"] = "deferred"
+                            cl["notes_out"].append(
+                                "the screen did not finish in the budget (%d of %d windows); after the merge "
+                                "this array is checked exactly in shards by certificate-check.yml, and it "
+                                "enters the table only if that check passes" % (wi - 1, len(wins)))
+                            break
                         raise ClaimError("screen did not finish: %d of %d windows "
                                          "done when the budget ran out"
                                          % (wi - 1, len(wins)))
@@ -1157,10 +1223,20 @@ def check_claim(cl, ctx, deadline):
                         raise ClaimError("ca_verify error in screen window %d: %s"
                                          % (wi, r["stderr"] or r["summary"]))
                     if r["outcome"] == "timeout":
+                        if slow and not ctx.get("apply"):
+                            # too slow to screen here, and not a failure: after the merge it is
+                            # checked exactly in shards (certificate-check.yml) before it enters
+                            cl["status"] = "deferred"
+                            cl["notes_out"].append(
+                                "the screen did not finish in the budget (window %d of %d); after the merge "
+                                "this array is checked exactly in shards by certificate-check.yml, and it "
+                                "enters the table only if that check passes" % (wi, len(wins)))
+                            break
                         raise ClaimError("screen did not finish: window %d of %d "
                                          "ran out of budget" % (wi, len(wins)))
                 cl["seconds"]["screen"] = time.monotonic() - screen_start
-                cl["status"] = "screened"
+                if cl["status"] != "deferred":
+                    cl["status"] = "screened"
                 cl["screen"] = dict(windows=len(wins), width=ctx["window"],
                                     seed=sha[:16])
             # a property of the array for its use as an ingredient: the
@@ -1637,6 +1713,10 @@ def main(argv=None):
     ap.add_argument("--date", default=None, help="entry date (default today, UTC)")
     ap.add_argument("--apply", action="store_true",
                     help="append the rows and copy the arrays into the table")
+    ap.add_argument("--exact-result", metavar="DIR", default=None,
+                    help="with --apply: the result of certificate-check.yml for this submission (the sharded "
+                         "exact checks of the claims too slow for the budget per array); without it such a "
+                         "claim waits (exit status 4)")
     ap.add_argument("--selftest", action="store_true",
                     help="re-hash table/arrays against MANIFEST.csv and exit")
     ap.add_argument("--credit-offline", action="store_true",
@@ -1680,7 +1760,9 @@ def main(argv=None):
                constant_rows_budget=a.constant_rows_minutes * 60.0,
                table_dir=a.table_dir, manifest=manifest,
                withdrawn_fp=provenance.load_tj_fingerprints(a.table_dir),
-               references=load_references(a.table_dir))
+               references=load_references(a.table_dir),
+               apply=a.apply,
+               exact=load_sharded(a.exact_result, slug) if a.exact_result else None)
 
     start = time.monotonic()
     total = (max(0.0, a.total_budget_minutes) * 60.0
@@ -1851,7 +1933,23 @@ def main(argv=None):
                    "not as ids from `table/references.csv`. The maintainer puts the ids in claims.csv; "
                    "until then the rows are not added to the table.\n"
                    % ("" if len(pending) == 1 else "s", ", ".join(map(str, pending))))
-    if a.apply and rows and pending:
+    deferred = [c["line"] for c in claims if c.get("status") == "deferred"]
+    summary["deferred"] = deferred
+    if deferred:
+        report += ("\n**Checked exactly after the merge** (claims.csv line%s %s): too slow to check here in the "
+                   "budget per array. After the merge certificate-check.yml checks %s exactly in shards, and %s "
+                   "the table only if that check passes.\n"
+                   % ("" if len(deferred) == 1 else "s", ", ".join(map(str, deferred)),
+                      "it" if len(deferred) == 1 else "them", "it enters" if len(deferred) == 1 else "they enter"))
+    waiting = [c["line"] for c in claims if c.get("status") == "waiting"]
+    summary["waiting"] = waiting
+    if a.apply and rows and waiting:
+        report += ("\nNot applied yet: claims.csv line%s %s wait%s for the sharded exact check of "
+                   "certificate-check.yml. Nothing is added and nothing is rejected; the table workflow enters "
+                   "the submission when that result is saved.\n"
+                   % ("" if len(waiting) == 1 else "s", ", ".join(map(str, waiting)),
+                      "s" if len(waiting) == 1 else ""))
+    elif a.apply and rows and pending:
         report += "\nNot applied: builds_on is not yet ids (above). Put the ids in claims.csv on main.\n"
     elif a.apply and rows:
         trows, mrows, files = rows
@@ -1883,6 +1981,8 @@ def main(argv=None):
         json.dump(summary, f, indent=1)
         f.write("\n")
     print(report)
+    if a.apply and all_pass and cert_ok and waiting:
+        return 4
     return 0 if all_pass and cert_ok and not (a.apply and pending) else 1
 
 
