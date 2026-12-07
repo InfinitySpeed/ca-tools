@@ -440,8 +440,11 @@ links to the deposit. Anyone can fetch and confirm an external array with
 ## Which route to use
 
 - An array file of at most 50 MiB as plain text goes in the pull
-  request with `claims.csv` (above). The check verifies it there, or
-  screens it if it is too large to verify in the time budget.
+  request with `claims.csv` (above). The check verifies it there. If it
+  is too large to verify in the time budget, the pull request check
+  screens it, and after the merge it is checked exactly in shards on
+  GitHub before it enters the table (below, "Large arrays: the screened
+  status").
 - An array that a covering perfect hash family gives goes in as the
   family, with `certificates.csv` (next section), whatever the size of
   the array. The family files are small, and the exact check runs on
@@ -688,6 +691,19 @@ claim is recorded with tier `SCREENED` and MANIFEST `status_at_entry`
 and it does not count as the best known value. If even the screen
 cannot finish within the budget, the claim fails, and such an array
 needs a maintainer with more computing power.
+
+Since 2026-12-07 an array in `claims.csv` whose predicted check is
+more than 40 percent of the budget (or would need more memory than a
+runner has) is treated as an array in a deposit is. On the pull
+request it is screened as above, and a window with an uncovered
+combination still fails it. If the screen runs out of time the claim
+is marked `deferred`, which is not a failure. After the merge the table
+workflow does not screen it. It starts `certificate-check.yml`, which
+checks the array exactly in shards (`tools/check_upgrades.py`, kind
+`claims`), and the claim enters the table as VERIFIED only with that
+result. Until the result is there the submission waits, and nothing
+of it is entered. An array the shards show is not covering is not
+entered, and the report names the uncovered combination.
 
 A screened array can be verified in full later on any machine with
 `ca_verify`. The work can be split over several runs or machines with

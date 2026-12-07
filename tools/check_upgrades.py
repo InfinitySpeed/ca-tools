@@ -29,6 +29,13 @@ as above with its location and sha256; each shard downloads the array and checks
 The result (kind "deposit") is entered by tools/external_array.py --exact-result in table-page.yml,
 which decides every shard verdict again. A claim over the budget here is screened there instead.
 
+A claims submission (submissions/<slug>/claims.csv with no upgrade.csv, external.csv or
+certificates.csv, since 2026-12-07) is planned the same way for every claim whose full check does not
+fit the table workflow's budget per array (the same rule); the array is read from the submission folder
+and its canonical form must have the hash computed when planning. The result (kind "claims") is entered
+by tools/check_submission.py --apply --exact-result in table-page.yml, which decides every shard
+verdict again.
+
 Memory (since 2026-11-17): each array entry runs ca_verify on as many threads as fit in --runner-gb
 (check_submission.verify_memory_bytes, the memory ca_verify allocates; a strength-6 array of a few
 million rows needs several GB per thread), and when the shard holding the smallest column would be too
@@ -505,6 +512,8 @@ def tasks_of(plan):
 def form_plan(sub, slug, a):
     if is_deposit(sub):
         return form_plan_deposit(sub, slug, a)
+    if is_claims(sub):
+        return form_plan_claims(sub, slug, a)
     entries, failed = entries_or_fail(sub, slug, a)
     plan = []
     if not failed:
@@ -543,8 +552,8 @@ def form_plan(sub, slug, a):
 
 def load_plan(path, slug):
     doc = json.load(open(path, encoding="utf-8"))
-    if doc.get("slug") != slug or doc.get("kind") not in ("upgrade", "deposit"):
-        raise SystemExit("the plan is not the upgrade or deposit plan of %s" % slug)
+    if doc.get("slug") != slug or doc.get("kind") not in ("upgrade", "deposit", "claims"):
+        raise SystemExit("the plan is not the upgrade, deposit or claims plan of %s" % slug)
     return doc
 
 
@@ -622,6 +631,75 @@ def form_plan_deposit(sub, slug, a):
     return 0
 
 
+# ---------------------------------------------------------------------------------------------
+# claims submissions (claims.csv, since 2026-12-07): the arrays in the submission folder whose full check
+# does not fit the table workflow's budget per array, checked exactly in shards like a deposit's
+
+def is_claims(sub):
+    return (os.path.isfile(os.path.join(sub, "claims.csv"))
+            and not any(os.path.exists(os.path.join(sub, x)) for x in ("upgrade.csv", "external.csv",
+                                                                       "certificates.csv")))
+
+
+def form_plan_claims(sub, slug, a):
+    """the claims of claims.csv whose full check does not fit the budget per array of table-page.yml
+    (external_array.deferred, the rule of check_submission.sharded_after_merge), each planned for its exact
+    check in shards; the index of an entry is the position of its claim in claims.csv (line index + 2). The
+    array is read from the submission folder and its canonical sha256 computed here; each shard reads and
+    hashes it again."""
+    plan, failed = [], None
+    pool = ck.Pool(a)
+    pool.core_hours = float("inf")
+    try:
+        header, body, _ = cs.read_claims_file(os.path.join(sub, "claims.csv"), sub)
+        if header != cs.CLAIMS_HEADER:
+            raise UpError("claims.csv header must be %s" % ",".join(cs.CLAIMS_HEADER))
+        for i, rec in enumerate(body):
+            raw = dict(zip(header, rec))
+            try:
+                t, v, k, N = (int(raw[x]) for x in ("t", "v", "k", "N"))
+            except (KeyError, ValueError):
+                raise UpError("claim %d: t, v, k, N must be integers" % (i + 1))
+            if not ea.deferred(N, t, v, k, a.table_threads, a.table_budget_minutes * 60):
+                continue
+            fn = (raw.get("file") or "").strip()
+            if not fn or os.path.basename(fn) != fn or not os.path.isfile(os.path.join(sub, fn)):
+                raise UpError("claim %d: file %r is not a file of the submission folder" % (i + 1, fn))
+            if v > cs.CA_VERIFY_MAX_V or v ** t > (1 << 40) or v ** (t - 1) > cs.CA_VERIFY_MAX_VT1 or t < 2:
+                raise UpError("claim %d: t = %d, v = %d is outside the range of ca_verify" % (i + 1, t, v))
+            rows, _, sha = cs.canonical_of_file(os.path.join(sub, fn), v)
+            if (len(rows), len(rows[0]) if rows else 0) != (N, k):
+                raise UpError("claim %d: %s is %d x %d, the claim says %d x %d"
+                              % (i + 1, fn, len(rows), len(rows[0]) if rows else 0, N, k))
+            wild = any(None in r for r in rows)
+            del rows
+            p = exact_plan(N, t, v, k, wild, a)
+            p = pool.take(p, False)
+            plan.append(dict(index=i, kind="array", sha256=sha, t=t, v=v, k=k, N=N,
+                             source=dict(path=os.path.join("submissions", slug, fn)),
+                             method=p["method"], shards=p["shards"], exact=p["exact"], core_hours=p["core_hours"],
+                             shard_hours=p["shard_hours"], threads=p.get("threads"), memory_gb=p.get("memory_gb"),
+                             split=p.get("split"), text=plan_text_deposit(p, a)))
+    except (UpError, cs.ClaimError, ValueError, OSError) as err:
+        plan, failed = [], str(err)
+    doc = dict(slug=slug, kind="claims", failed=failed,
+               budget=dict(runner_threads=a.runner_threads, runner_gb=a.runner_gb, max_shards=a.max_shards,
+                           shard_hours=a.shard_hours, safety=a.safety, table_threads=a.table_threads,
+                           table_budget_minutes=a.table_budget_minutes),
+               entries=plan, tasks=tasks_of(plan))
+    with open(a.plan, "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=1)
+        f.write("\n")
+    for p in plan:
+        print("claim %d %s: %s" % (p["index"] + 1, p["sha256"][:12], p["text"]))
+    if not plan and not failed:
+        print("no claim of claims.csv needs a sharded check; the table workflow checks them all")
+    if failed:
+        print("plan failed: %s" % failed)
+    print("tasks: %s" % (" ".join(doc["tasks"]) or "none"))
+    return 0
+
+
 def plan_text_deposit(p, a):
     if p["exact"]:
         return ("exact check with %s in %d shard%s%s on GitHub, %d thread%s each (%.1f GB), about %.2g hours "
@@ -640,6 +718,14 @@ def plan_text_deposit(p, a):
 def canonical_array(p, table_dir, tmp, local_root=None):
     """The canonical text of an entry's array as a file, and its sha256 computed here."""
     src = p["source"]
+    if "path" in src:
+        # an array of a claims submission (claims.csv), read from the submission folder of this checkout
+        root = os.path.dirname(os.path.abspath(table_dir))
+        _, text, sha = cs.canonical_of_file(os.path.join(root, src["path"]), p["v"])
+        out = os.path.join(tmp, "canon.txt")
+        with open(out, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        return out, sha
     if "file" in src:
         path = os.path.join(table_dir, "arrays", src["file"])
         if not path.endswith(".gz"):
@@ -776,7 +862,7 @@ def decide(p, texts):
 
 def form_results(sub, slug, a):
     doc = load_plan(a.results, slug)
-    dep = doc["kind"] == "deposit"
+    dep = doc["kind"] in ("deposit", "claims")
     outdir = a.out or "result-%s" % slug
     os.makedirs(os.path.join(outdir, "tasks"), exist_ok=True)
     items, ok, res = [], doc["failed"] is None, []
@@ -800,7 +886,8 @@ def form_results(sub, slug, a):
         res.append(dict(index=p["index"], kind=p["kind"], sha256=p["sha256"], outcome=outcome, how=how))
     commit = cs.git_short_sha()
     text = report(slug, "Checked on main by the certificate workflow at %s." % commit, items, ok,
-                  label="Deposit claims checked in shards" if dep else "Upgrade request")
+                  label=("Deposit claims checked in shards" if doc["kind"] == "deposit" else
+                         "Claims checked in shards" if dep else "Upgrade request"))
     result = dict(slug=slug, kind=doc["kind"], passed=ok, date=a.date or today(), machine=cs.machine_tag(),
                   commit=commit, plan=doc, entries=res)
     with open(os.path.join(outdir, "result.json"), "w", encoding="utf-8") as f:
@@ -1044,6 +1131,9 @@ def main(argv=None):
     slug = os.path.basename(sub)
     if not cs.SAFE_NAME.match(slug):
         raise SystemExit("bad submission directory name %r" % slug)
+    if is_claims(sub) and not (a.plan or a.run or a.results):
+        raise SystemExit("submissions/%s has claims.csv: only --plan, --run and --results apply here; "
+                         "tools/check_submission.py enters it" % slug)
     if is_deposit(sub) and not (a.plan or a.run or a.results):
         raise SystemExit("submissions/%s has external.csv: only --plan, --run and --results apply here; "
                          "tools/external_array.py enters it" % slug)
