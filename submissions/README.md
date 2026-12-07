@@ -599,7 +599,7 @@ strength-4 constructions `sms51-1` and `sms65-1` of Shokri, Moura and
 Stevens, the strength-3 x-plications `sm-xplication-1` of Shokri and
 Moura, and `product-ctj-1`, the product of Colbourn and Torres-Jimenez
 2013 that saves one row for each constant row of either ingredient; since
-then also `roux-1`, `bush-1`, `cyclo-1`, `weightclass-1`, the binary
+then also `roux-1`, `bush-1`, `cyclo-1` (with a subset of shifts since 2026-12-06), `weightclass-1`, the binary
 arrays of every vector whose weight lies in a set W, and `zerosum-1`, the
 orthogonal array OA(v^t; t, t+1, v) of every t-tuple and its sum mod v), the
 theorems and their proofs are in

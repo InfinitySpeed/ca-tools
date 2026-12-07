@@ -3,7 +3,9 @@
 coverage verdict equals ca_verify on the whole array (both outcomes occur), and the rebuilt array hashes as an
 independent build of the first k columns; a g that is not a primitive root, v not dividing p - 1, p not prime
 and k above the number of columns are rejected by cyclo_params; with constant rows appended the verdict
-still equals ca_verify on the whole array."""
+still equals ca_verify on the whole array; with "shifts" (a subset of Z_v, stacked; since 2026-12-06) the verdict
+equals ca_verify on the whole array, Groemping's 3-level cyclotomy shift arrays in table/arrays are rebuilt row for
+row, and shifts with form shifted is rejected."""
 import hashlib, json, os, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "tools"))
@@ -30,6 +32,25 @@ def build(p, v, form, g):
         return X
     return [[(x + s) % v for x in row] + [s] for s in range(v) for row in X]
 
+
+
+def rebuild_stored_shift_arrays():
+    """Groemping's 3-level cyclotomy shift arrays, stored in table/arrays (stored arrays never change),
+    rebuilt row for row by cyclo-1 with shifts [0, 1] and the smallest primitive root; returns the failures"""
+    import gzip
+    bad = 0
+    arrays = os.path.join(REPO, "table", "arrays")
+    for N, p, const in (("868", 433, [0, 2]), ("974", 487, []), ("1046", 523, [])):
+        fn = os.path.join(arrays, "CA_%s_4_%d_3.txt" % (N, p))
+        op = open if os.path.exists(fn) else gzip.open
+        fn = fn if os.path.exists(fn) else fn + ".gz"
+        stored = sorted(tuple(map(int, l.split())) for l in op(fn, "rt") if l.strip())
+        c = {"p": p, "g": proot(p), "v": 3, "diag": 0, "form": "plain", "shifts": [0, 1], "cols": p, "const": const}
+        ok = sorted(tuple(r) for r in cc.cyclo_rows(c)) == stored
+        print("cyclotomy shift CA(%s; 4, %d, 3) of table/arrays rebuilt row for row: %s"
+              % (N, p, "PASS" if ok else "FAIL"))
+        bad += not ok
+    return bad
 
 def main():
     t0 = time.time(); fails = 0; seen = {True: 0, False: 0}; n = 0
@@ -113,9 +134,48 @@ def main():
             r = cc.run(cert, None)
             ok = not r["ok"] and any(f[0] == "cyclo_params" for f in r["failures"])
             print("%s rejected by cyclo_params: %s" % (name, "PASS" if ok else "FAIL")); fails += not ok
+        # shifts (since 2026-12-06): the plain array plus s for a subset of Z_v, stacked; the verdict equals
+        # ca_verify on the whole array, and the 3-level cyclotomy shift arrays of Groemping in table/arrays
+        # are rebuilt row for row with the smallest primitive root
+        import itertools
+        sseen = {True: 0, False: 0}; sn = 0
+        for p in [q for q in range(13, 80) if cc.is_prime(q)]:
+            for v in (3, 4, 6):
+                if (p - 1) % v:
+                    continue
+                g = proot(p); X = build(p, v, "plain", g)
+                for size, t in [(z, t) for z in range(1, v) for t in (3, 4)]:
+                    for shifts in list(itertools.combinations(range(v), size))[:3]:
+                        A = [[(x + s) % v for x in row] for s in shifts for row in X]
+                        with open(full, "w") as f:
+                            f.write("".join(" ".join(map(str, r)) + "\n" for r in A))
+                        whole = subprocess.run([exe, full, str(t), str(v), "2"], capture_output=True,
+                                               text=True).stdout.strip().splitlines()[-1].startswith("VERIFIED")
+                        json.dump({"format": cc.FORMAT, "construction": "cyclo-1", "t": t, "v": v, "p": p, "g": g,
+                                   "form": "plain", "shifts": list(shifts),
+                                   "expected": {"N": len(A), "k": p, "array_sha256": "0" * 64}}, open(cert, "w"))
+                        r = cc.run(cert, None)
+                        cov = not any(f[0] == "cyclo_coverage" for f in r["failures"])
+                        sha = hashlib.sha256("".join(" ".join(map(str, row)) + "\n" for row in A).encode()).hexdigest()
+                        sseen[whole] += 1; sn += 1
+                        if not (cov == whole and r["sha256"] == sha):
+                            fails += 1
+                            print("FAIL shifts p %d v %d t %d %s: whole %s, certificate %s" % (p, v, t, shifts, whole, cov))
+        ok = sseen[True] > 5 and sseen[False] > 5
+        print("%d shift-subset arrays agree with ca_verify (%d covering, %d not): %s"
+              % (sn, sseen[True], sseen[False], "PASS" if ok else "FAIL")); fails += not ok
+        try:
+            cc.load_cyclo({"format": cc.FORMAT, "construction": "cyclo-1", "t": 4, "v": 3, "p": 13, "g": 2,
+                           "form": "shifted", "shifts": [0, 1], "expected": {"N": 26, "k": 13}}, b"x", "c", None)
+            print("shifts with form shifted rejected: FAIL"); fails += 1
+        except cc.CertError:
+            print("shifts with form shifted rejected: PASS")
     print("%d failure(s), %.0f s" % (fails, time.time() - t0))
     return 1 if fails else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # rebuild_stored_shift_arrays reads table/arrays, so it runs here, outside main (test_no_live_pins.py)
+    rc = main()
+    bad = rebuild_stored_shift_arrays()
+    sys.exit(1 if (rc or bad) else 0)
